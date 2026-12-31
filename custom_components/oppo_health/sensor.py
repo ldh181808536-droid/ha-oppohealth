@@ -86,6 +86,18 @@ SENSOR_SPECS: tuple[dict[str, Any], ...] = (
     _spec("weight", "kg", "体重", unit="kg", device_class=TD.WEIGHT, state_class=SC.MEASUREMENT,
           icon="mdi:scale-bathroom"),
     _spec("weight", "bmi", "BMI", state_class=SC.MEASUREMENT, icon="mdi:human-male-height"),
+    # ---- 运动记录（最近一次 + 今日汇总）
+    _spec("sport", "start", "最近运动时间", device_class=TD.TIMESTAMP, format=_ms_to_datetime,
+          icon="mdi:run"),
+    _spec("sport", "duration_min", "最近运动时长", unit="min", device_class=TD.DURATION,
+          icon="mdi:timer"),
+    _spec("sport", "distance_km", "最近运动距离", unit="km", device_class=TD.DISTANCE,
+          icon="mdi:map-marker-distance"),
+    _spec("sport", "calories_kcal", "最近运动热量", unit="kcal", icon="mdi:fire"),
+    _spec("sport", "avg_hr", "最近运动平均心率", unit="bpm", icon="mdi:heart-pulse"),
+    _spec("sport", "today_count", "今日运动次数", icon="mdi:run"),
+    _spec("sport", "today_minutes", "今日运动时长", unit="min", device_class=TD.DURATION,
+          icon="mdi:timer-sand"),
 )
 
 
@@ -154,4 +166,15 @@ class OppoHealthSensor(CoordinatorEntity[OppoHealthDataUpdateCoordinator], Senso
             attrs["测量时间"] = _ms_to_datetime(section["time"])
         if self._spec["section"] == "steps":
             attrs["步数目标"] = section.get("goal")
+        if (
+            self._spec["section"] == "sleep"
+            and self._spec["field"] == "score"
+            and section.get("score_date") is not None
+        ):
+            attrs["得分日期"] = str(section.get("score_date"))
+        if self._spec["section"] == "sport":
+            attrs["运动类型"] = section.get("sport_type")
+            if self._spec["field"] == "start":
+                attrs["最近运动记录"] = section.get("recent")
+                attrs["步数"] = section.get("steps")
         return attrs

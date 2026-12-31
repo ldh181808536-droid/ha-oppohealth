@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from datetime import timedelta
@@ -45,6 +46,18 @@ _STRESS_PATHS = (
     "v5/c2s/health/stress/pullStatVersionPageData",
 )
 _WEIGHT_PATH = "v1/c2s/health/weight/queryUserWeight"
+_SLEEP_STAT_PATHS = (
+    "v3/c2s/health/sleep/querySleepStatVersionList",
+    "v5/c2s/health/sleep/pullStatVersionPageData",
+)
+_SPORT_RECORD_VERSION_PATH = "v3/c2s/sport/data/querySportRecordVersion"
+_SPORT_RECORD_DATA_PATH = "v5/c2s/sport/data/queryFileSportRecordData"
+
+# 睡眠得分只在「睡眠统计」里有，且不是每晚都有；回看 30 天找最近一次非 0 得分
+SLEEP_SCORE_LOOKBACK_DAYS = 30
+# 运动记录比较稀疏，回看 30 天
+SPORT_LOOKBACK_DAYS = 30
+SPORT_RECENT_MAX = 5
 
 
 def _today_key() -> int:
@@ -85,6 +98,7 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ("blood_oxygen", lambda: self._fetch_blood_oxygen(since)),
             ("stress", lambda: self._fetch_stress(since)),
             ("weight", self._fetch_weight),
+            ("sport", self._fetch_sport),
         )
         for key, fetcher in fetchers:
             try:
@@ -183,6 +197,8 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     best = rec
         if not best:
             return None
+        score_rec = await self._fetch_sleep_score()
+        score = (score_rec or {}).get("score") or best.get("score") or None
         return {
             "date": best.get("date"),
             "sleep_in": best.get("sleepInTime"),
@@ -192,8 +208,29 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "light_min": best.get("totalLightlySleepTime"),
             "rem_min": best.get("totalREMSleepTime"),
             "wake_min": best.get("totalWakeTime"),
-            "score": best.get("score") or None,
+            "score": score,
+            "score_date": (score_rec or {}).get("date"),
         }
+
+    async def _fetch_sleep_score(self) -> dict[str, Any] | None:
+        """睡眠得分在 SleepStat（睡眠统计）里：取最近一次非 0 得分。"""
+        since = int(time.time() * 1000) - SLEEP_SCORE_LOOKBACK_DAYS * 86400_000
+        versions = await self._versions_since(self.client, _SLEEP_STAT_PATHS[0], since)
+        if not versions:
+            return None
+        rows = await self._pull_by_version_range(self.client, _SLEEP_STAT_PATHS[1], versions)
+        best: dict[str, Any] | None = None
+        for row in rows:
+            score = row.get("sleepScore") or row.get("checkedSleepScore") or 0
+            if score > 0 and (
+                best is None or (row.get("date") or 0) > (best.get("date") or 0)
+            ):
+                best = {
+                    "date": row.get("date"),
+                    "score": int(score),
+                    "total_min": row.get("totalSleepTime"),
+                }
+        return best
 
     # ------------------------------------------------------------------ 心率
     async def _fetch_heart_rate(self, since: int) -> dict[str, Any] | None:
@@ -260,4 +297,86 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "kg": round(float(weight) / 1000.0, 2) if weight not in (None, "") else None,
             "bmi": round(float(bmi), 1) if bmi not in (None, "") else None,
             "time": int(_ts(rec)) or None,
+        }
+
+    # ------------------------------------------------------------------ 运动记录
+    async def _fetch_sport(self) -> dict[str, Any] | None:
+        since = int(time.time() * 1000) - SPORT_LOOKBACK_DAYS * 86400_000
+        body = await self.client.post(
+            _SPORT_RECORD_VERSION_PATH, {"modifiedTime": since, "queryFlag": 0}
+        )
+        versions = sorted(int(v) for v in ((body or {}).get("modifiedTime") or []))
+        if not versions:
+            return None
+
+        records: list[dict[str, Any]] = []
+        for version in versions[-30:]:
+            resp = await self.client.post(
+                _SPORT_RECORD_DATA_PATH,
+                {"modifiedTime": version, "encryptKeyEnc": ""},
+            )
+            for rec in (resp or {}).get("resultList") or []:
+                if rec.get("del") in (1, True) or rec.get("display") in (0, False):
+                    continue
+                records.append(rec)
+        if not records:
+            return None
+
+        items: list[dict[str, Any]] = []
+        for rec in records:
+            start = rec.get("startTimestamp")
+            if not start:
+                continue
+            try:
+                meta = json.loads(rec.get("metaData") or "{}")
+            except (ValueError, TypeError):
+                meta = {}
+            dur_ms = meta.get("totalTime") or meta.get("trainedDuration") or 0
+            dist_m = meta.get("totalDistance") or 0
+            cal = meta.get("totalCalories") or meta.get("trainedCalorie") or 0
+            items.append(
+                {
+                    "start": int(start),
+                    "sport_type": meta.get("sportType") or rec.get("sportMode"),
+                    "duration_min": round(float(dur_ms) / 60000.0, 1) if dur_ms else 0.0,
+                    "distance_km": round(float(dist_m) / 1000.0, 2) if dist_m else 0.0,
+                    "calories_kcal": round(float(cal) / 1000.0, 1) if cal else 0.0,
+                    "steps": meta.get("totalSteps") or 0,
+                    "avg_hr": meta.get("avgHeartRate") or None,
+                    "max_hr": meta.get("maxHeartRate") or None,
+                }
+            )
+        if not items:
+            return None
+        items.sort(key=lambda x: x["start"])
+        latest = items[-1]
+
+        lt = time.localtime()
+        today_start = int(
+            time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)) * 1000
+        )
+        today_items = [i for i in items if i["start"] >= today_start]
+
+        return {
+            "start": latest["start"],
+            "sport_type": latest["sport_type"],
+            "duration_min": latest["duration_min"],
+            "distance_km": latest["distance_km"],
+            "calories_kcal": latest["calories_kcal"],
+            "steps": latest["steps"],
+            "avg_hr": latest["avg_hr"],
+            "max_hr": latest["max_hr"],
+            "today_count": len(today_items),
+            "today_minutes": round(sum(i["duration_min"] for i in today_items), 1),
+            "recent": [
+                {
+                    "date": time.strftime("%Y-%m-%d %H:%M", time.localtime(i["start"] / 1000)),
+                    "sport_type": i["sport_type"],
+                    "duration_min": i["duration_min"],
+                    "distance_km": i["distance_km"],
+                    "calories_kcal": i["calories_kcal"],
+                    "avg_hr": i["avg_hr"],
+                }
+                for i in items[-SPORT_RECENT_MAX:][::-1]
+            ],
         }
