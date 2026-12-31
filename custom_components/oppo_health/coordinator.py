@@ -122,7 +122,7 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             and now_ms >= self._token_exp - TOKEN_REFRESH_AHEAD_MS
         )
 
-    async def _async_refresh(self, now_ms: int) -> bool:
+    async def _async_refresh_tokens(self, now_ms: int) -> bool:
         """调用欢太 open SDK 刷新 token；成功返回 True 并写回 config entry。"""
         if not self._can_refresh:
             return False
@@ -190,7 +190,7 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._last_refresh_attempt is None
             or now_ms - self._last_refresh_attempt >= REFRESH_RETRY_INTERVAL_MS
         ):
-            refreshed = await self._async_refresh(now_ms)
+            refreshed = await self._async_refresh_tokens(now_ms)
 
         # 本地先看登录凭证是否过期：过期（且刷新不成功）直接触发 HA 重新认证提示
         if self._token_exp is not None:
@@ -232,7 +232,7 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 except OppoHealthAuthError as err:
                     # 云端拒绝 token 时先尝试刷新一次再重试
                     if attempt == 0 and self._can_refresh and not refreshed:
-                        refreshed = await self._async_refresh(now_ms)
+                        refreshed = await self._async_refresh_tokens(now_ms)
                         if refreshed:
                             continue
                     auth_error = err
