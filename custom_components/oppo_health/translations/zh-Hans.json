@@ -1,0 +1,41 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "OPPO 健康 云端接入",
+        "description": "粘贴 OPPO 健康 App 登录态 token（以 TOKEN_ 开头）。",
+        "data": {
+          "token": "Token",
+          "device_id": "设备 ID（mobile-unique-id，可选）"
+        }
+      },
+      "reauth_confirm": {
+        "title": "OPPO 健康 Token 已失效",
+        "description": "请粘贴新的 OPPO 健康 App 登录态 token。",
+        "data": {
+          "token": "Token",
+          "device_id": "设备 ID（可选）"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Token 无效或已过期",
+      "cannot_connect": "无法连接到 OPPO 健康云端",
+      "unknown": "未知错误"
+    },
+    "abort": {
+      "already_configured": "OPPO 健康 已经配置过了",
+      "reauth_successful": "重新认证成功"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "OPPO 健康 选项",
+        "data": {
+          "scan_interval": "轮询间隔（秒）"
+        }
+      }
+    }
+  }
+}
