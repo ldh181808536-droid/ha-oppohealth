@@ -14,7 +14,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
-from .api import OppoHealthAuthError, OppoHealthClient, OppoHealthError
+from .api import OppoHealthAuthError, OppoHealthClient, OppoHealthError, decode_token_exp
 from .const import (
     CONF_DEVICE_ID,
     CONF_SCAN_INTERVAL,
@@ -83,6 +83,7 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             entry.data[CONF_TOKEN],
             entry.data.get(CONF_DEVICE_ID, ""),
         )
+        self._token_exp = decode_token_exp(entry.data[CONF_TOKEN])
 
     # ------------------------------------------------------------------ 更新
     async def _async_update_data(self) -> dict[str, Any]:
@@ -90,6 +91,16 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         data: dict[str, Any] = {}
         previous = self.data or {}
         auth_error: OppoHealthAuthError | None = None
+
+        # 本地先看登录凭证是否过期：过期直接触发 HA 重新认证提示，不再打接口
+        now_ms = int(time.time() * 1000)
+        if self._token_exp is not None:
+            days_left = round(max(0.0, (self._token_exp - now_ms) / 86_400_000), 1)
+            data["account"] = {"days_left": days_left, "exp": self._token_exp}
+            if self._token_exp <= now_ms:
+                raise ConfigEntryAuthFailed("OPPO 健康登录凭证已过期，请重新登录 OPPO 健康 App 获取新 token")
+            elif days_left <= 7:
+                _LOGGER.warning("OPPO 健康登录凭证 %.1f 天后到期，请提前重新登录 App 并在集成中更新 token", days_left)
 
         fetchers = (
             ("steps", lambda: self._fetch_steps(since)),

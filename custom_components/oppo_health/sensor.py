@@ -98,6 +98,9 @@ SENSOR_SPECS: tuple[dict[str, Any], ...] = (
     _spec("sport", "today_count", "今日运动次数", icon="mdi:run"),
     _spec("sport", "today_minutes", "今日运动时长", unit="min", device_class=TD.DURATION,
           icon="mdi:timer-sand"),
+    # ---- 登录凭证
+    _spec("account", "days_left", "登录凭证剩余有效期", unit="天", state_class=SC.MEASUREMENT,
+          icon="mdi:key-clock"),
 )
 
 
@@ -172,6 +175,8 @@ class OppoHealthSensor(CoordinatorEntity[OppoHealthDataUpdateCoordinator], Senso
             and section.get("score_date") is not None
         ):
             attrs["得分日期"] = str(section.get("score_date"))
+        if self._spec["section"] == "account" and section.get("exp"):
+            attrs["到期时间"] = _ms_to_datetime(section.get("exp"))
         if self._spec["section"] == "sport":
             attrs["运动类型"] = section.get("sport_type")
             if self._spec["field"] == "start":

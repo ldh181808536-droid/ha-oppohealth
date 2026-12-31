@@ -52,6 +52,24 @@ def decode_token_user_id(token: str) -> str | None:
         return None
 
 
+def decode_token_exp(token: str) -> int | None:
+    """解析 TOKEN_ JWT payload 中的 exp（毫秒时间戳），用于本地判断是否过期。"""
+    try:
+        raw = token.strip()
+        if raw.upper().startswith("TOKEN_"):
+            raw = raw[6:]
+        payload_b64 = raw.split(".")[1]
+        payload_b64 += "=" * (-len(payload_b64) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(payload_b64).decode("utf-8"))
+        exp = payload.get("exp")
+        if exp is None:
+            return None
+        exp = int(exp)
+        return exp * 1000 if exp < 10_000_000_000 else exp
+    except Exception:  # noqa: BLE001
+        return None
+
+
 class OppoHealthClient:
     """OPPO 健康云端接口客户端（异步）。"""
 
