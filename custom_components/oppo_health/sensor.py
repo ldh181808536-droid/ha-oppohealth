@@ -175,8 +175,13 @@ class OppoHealthSensor(CoordinatorEntity[OppoHealthDataUpdateCoordinator], Senso
             and section.get("score_date") is not None
         ):
             attrs["得分日期"] = str(section.get("score_date"))
-        if self._spec["section"] == "account" and section.get("exp"):
-            attrs["到期时间"] = _ms_to_datetime(section.get("exp"))
+        if self._spec["section"] == "account":
+            if section.get("exp"):
+                attrs["到期时间"] = _ms_to_datetime(section.get("exp"))
+            if section.get("refresh_exp"):
+                attrs["刷新凭证到期时间"] = _ms_to_datetime(section.get("refresh_exp"))
+            if section.get("auto_refresh") is not None:
+                attrs["自动续期"] = bool(section.get("auto_refresh"))
         if self._spec["section"] == "sport":
             attrs["运动类型"] = section.get("sport_type")
             if self._spec["field"] == "start":

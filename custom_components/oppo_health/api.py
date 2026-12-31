@@ -1,7 +1,9 @@
 """OPPO 健康（国行 com.heytap.health）云端 API 客户端。
 
 逆向自 OPPO 健康安卓客户端：请求头 / 请求体参与 HMAC-SHA256 签名，
-签名放 header `signature`（Base64）。token 来自 OPPO 健康 App 登录态（TOKEN_ 开头）。
+签名放 header `signature`（Base64）。token 支持两种：
+- 欢太账号 SDK 的 ACCESS_ token（4.20.x 客户端使用，可配合 refresh_token 自动续期）；
+- 旧版登录态 TOKEN_ JWT（6.7.x 客户端使用，无法自动续期）。
 """
 
 from __future__ import annotations
@@ -21,8 +23,8 @@ HOST = "https://sport.health.heytapmobi.com/sporthealth/"
 APP_ID = "M2QfBThPRpGcGovBva3ENX"
 APP_SECRET = "MQTtoxC3kKOvBMGiQr9zPy=="
 APP_KEY_VERSION = "1732499446015"
-APP_VERSION = "6071700"
-VERSION_NAME = "6.7.17_a4b586b_260821"
+APP_VERSION = "4203600"
+VERSION_NAME = "4.20.36_3209f92_250221"
 APP_PACKAGE = "com.heytap.health"
 OS_TYPE = "1"
 LANG = "zh-CN"
@@ -82,6 +84,17 @@ class OppoHealthClient:
         self._session = session
         self._token = token.strip()
         self._device_id = device_id.strip()
+
+    @property
+    def token(self) -> str:
+        return self._token
+
+    def update_token(self, token: str, device_id: str | None = None) -> None:
+        """续期后热更新内存中的 token，无需重建客户端。"""
+        if token:
+            self._token = token.strip()
+        if device_id is not None:
+            self._device_id = device_id.strip()
 
     # ------------------------------------------------------------------ 签名
     def _build_headers(self, body: str) -> dict[str, str]:

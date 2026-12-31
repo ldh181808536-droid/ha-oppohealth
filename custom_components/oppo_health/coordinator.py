@@ -17,12 +17,20 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from .api import OppoHealthAuthError, OppoHealthClient, OppoHealthError, decode_token_exp
 from .const import (
     CONF_DEVICE_ID,
+    CONF_REFRESH_TOKEN,
+    CONF_REFRESH_TOKEN_EXP,
     CONF_SCAN_INTERVAL,
+    CONF_SSOID,
     CONF_TOKEN,
+    CONF_TOKEN_EXP,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     LOOKBACK_DAYS,
+    REFRESH_RETRY_INTERVAL_MS,
+    REFRESH_TOKEN_AHEAD_MS,
+    TOKEN_REFRESH_AHEAD_MS,
 )
+from .refresh import OppoTokenRefreshError, async_refresh_token
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -78,12 +86,95 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             update_interval=timedelta(seconds=scan_interval),
             config_entry=entry,
         )
+        self._hass = hass
+        self._entry = entry
+        self._session = async_get_clientsession(hass)
+        # 记录进入本协程时的 options 快照：用于区分「改配置需重载」和「仅刷新凭证数据」
+        self.options_snapshot = dict(entry.options)
         self.client = OppoHealthClient(
-            async_get_clientsession(hass),
+            self._session,
             entry.data[CONF_TOKEN],
             entry.data.get(CONF_DEVICE_ID, ""),
         )
-        self._token_exp = decode_token_exp(entry.data[CONF_TOKEN])
+        self._refresh_token = entry.data.get(CONF_REFRESH_TOKEN, "") or ""
+        self._ssoid = str(entry.data.get(CONF_SSOID) or "")
+        self._token_exp: int | None = (
+            int(entry.data[CONF_TOKEN_EXP])
+            if entry.data.get(CONF_TOKEN_EXP)
+            else decode_token_exp(entry.data[CONF_TOKEN])
+        )
+        self._refresh_token_exp: int | None = (
+            int(entry.data[CONF_REFRESH_TOKEN_EXP])
+            if entry.data.get(CONF_REFRESH_TOKEN_EXP)
+            else None
+        )
+        self._last_refresh_attempt: int | None = None
+
+    # ------------------------------------------------------------ 自动续期
+    @property
+    def _can_refresh(self) -> bool:
+        return bool(self._refresh_token and self._ssoid)
+
+    def _needs_refresh(self, now_ms: int) -> bool:
+        return (
+            self._can_refresh
+            and self._token_exp is not None
+            and now_ms >= self._token_exp - TOKEN_REFRESH_AHEAD_MS
+        )
+
+    async def _async_refresh(self, now_ms: int) -> bool:
+        """调用欢太 open SDK 刷新 token；成功返回 True 并写回 config entry。"""
+        if not self._can_refresh:
+            return False
+        if (
+            self._refresh_token_exp is not None
+            and now_ms >= self._refresh_token_exp - REFRESH_TOKEN_AHEAD_MS
+        ):
+            _LOGGER.warning("OPPO 健康 refresh token 已过期，无法自动续期，需要重新登录")
+            return False
+
+        self._last_refresh_attempt = now_ms
+        old_token = self.client.token
+        try:
+            info = await async_refresh_token(
+                self._session, old_token, self._refresh_token, self._ssoid
+            )
+        except OppoTokenRefreshError as err:
+            _LOGGER.warning("OPPO 健康 token 刷新失败: %s", err)
+            return False
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("OPPO 健康 token 刷新异常")
+            return False
+
+        rotated = info["accessToken"] != old_token
+        self._refresh_token = info.get("refreshToken") or self._refresh_token
+        if info.get("accessTokenExp"):
+            self._token_exp = int(info["accessTokenExp"])
+        if info.get("refreshTokenExp"):
+            self._refresh_token_exp = int(info["refreshTokenExp"])
+        self.client.update_token(info["accessToken"])
+
+        new_data = {
+            **self._entry.data,
+            CONF_TOKEN: info["accessToken"],
+            CONF_REFRESH_TOKEN: self._refresh_token,
+            CONF_SSOID: self._ssoid,
+            CONF_TOKEN_EXP: self._token_exp,
+            CONF_REFRESH_TOKEN_EXP: self._refresh_token_exp,
+        }
+        # 仅更新 data；更新监听器会对比 options 快照，不会触发重载
+        self._hass.config_entries.async_update_entry(self._entry, data=new_data)
+        exp_txt = (
+            time.strftime("%Y-%m-%d %H:%M", time.localtime(self._token_exp / 1000))
+            if self._token_exp
+            else "未知"
+        )
+        _LOGGER.info(
+            "OPPO 健康 token 刷新成功（%s），新有效期至 %s",
+            "服务端已换发新 token" if rotated else "服务端未换发（未到临期窗口）",
+            exp_txt,
+        )
+        return True
 
     # ------------------------------------------------------------------ 更新
     async def _async_update_data(self) -> dict[str, Any]:
@@ -91,16 +182,39 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         data: dict[str, Any] = {}
         previous = self.data or {}
         auth_error: OppoHealthAuthError | None = None
-
-        # 本地先看登录凭证是否过期：过期直接触发 HA 重新认证提示，不再打接口
         now_ms = int(time.time() * 1000)
+
+        # 距到期不足 TOKEN_REFRESH_AHEAD_MS 时先自动刷新（失败按重试间隔退避）
+        refreshed = False
+        if self._can_refresh and self._needs_refresh(now_ms) and (
+            self._last_refresh_attempt is None
+            or now_ms - self._last_refresh_attempt >= REFRESH_RETRY_INTERVAL_MS
+        ):
+            refreshed = await self._async_refresh(now_ms)
+
+        # 本地先看登录凭证是否过期：过期（且刷新不成功）直接触发 HA 重新认证提示
         if self._token_exp is not None:
             days_left = round(max(0.0, (self._token_exp - now_ms) / 86_400_000), 1)
-            data["account"] = {"days_left": days_left, "exp": self._token_exp}
-            if self._token_exp <= now_ms:
-                raise ConfigEntryAuthFailed("OPPO 健康登录凭证已过期，请重新登录 OPPO 健康 App 获取新 token")
-            elif days_left <= 7:
-                _LOGGER.warning("OPPO 健康登录凭证 %.1f 天后到期，请提前重新登录 App 并在集成中更新 token", days_left)
+            data["account"] = {
+                "days_left": days_left,
+                "exp": self._token_exp,
+                "refresh_exp": self._refresh_token_exp,
+                "auto_refresh": self._can_refresh,
+            }
+            if self._token_exp <= now_ms and not refreshed:
+                raise ConfigEntryAuthFailed(
+                    "OPPO 健康登录凭证已过期，请重新登录 OPPO 健康 App 获取新 token"
+                )
+            if days_left <= 7:
+                if self._can_refresh:
+                    _LOGGER.warning(
+                        "OPPO 健康登录凭证 %.1f 天后到期，将自动尝试刷新", days_left
+                    )
+                else:
+                    _LOGGER.warning(
+                        "OPPO 健康登录凭证 %.1f 天后到期，请提前重新登录 App 并在集成中更新 token",
+                        days_left,
+                    )
 
         fetchers = (
             ("steps", lambda: self._fetch_steps(since)),
@@ -112,17 +226,29 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ("sport", self._fetch_sport),
         )
         for key, fetcher in fetchers:
-            try:
-                result = await fetcher()
-            except OppoHealthAuthError as err:
-                auth_error = err
+            for attempt in (0, 1):
+                try:
+                    result = await fetcher()
+                except OppoHealthAuthError as err:
+                    # 云端拒绝 token 时先尝试刷新一次再重试
+                    if attempt == 0 and self._can_refresh and not refreshed:
+                        refreshed = await self._async_refresh(now_ms)
+                        if refreshed:
+                            continue
+                    auth_error = err
+                    break
+                except OppoHealthError as err:
+                    _LOGGER.warning("拉取 %s 数据失败: %s", key, err)
+                    result = previous.get(key)
+                    break
+                except Exception:  # noqa: BLE001
+                    _LOGGER.exception("解析 %s 数据失败", key)
+                    result = previous.get(key)
+                    break
+                else:
+                    break
+            if auth_error is not None:
                 break
-            except OppoHealthError as err:
-                _LOGGER.warning("拉取 %s 数据失败: %s", key, err)
-                result = previous.get(key)
-            except Exception:  # noqa: BLE001
-                _LOGGER.exception("解析 %s 数据失败", key)
-                result = previous.get(key)
             if result is not None:
                 data[key] = result
 

@@ -32,5 +32,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload when options change (e.g. scan interval)."""
+    """Reload only when options change (e.g. scan interval).
+
+    Token auto-refresh writes back entry.data via async_update_entry; that must not
+    trigger a reload, only an options change should.
+    """
+    coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if coordinator is not None and coordinator.options_snapshot == dict(entry.options):
+        return
     await hass.config_entries.async_reload(entry.entry_id)

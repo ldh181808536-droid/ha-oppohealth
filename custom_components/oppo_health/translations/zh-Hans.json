@@ -3,17 +3,21 @@
     "step": {
       "user": {
         "title": "OPPO 健康 云端接入",
-        "description": "粘贴 OPPO 健康 App 登录态 token（以 TOKEN_ 开头）。",
+        "description": "粘贴 OPPO 健康 App 登录态：ACCESS_ 开头的 token + REFRESH_ 开头的 refresh token + 账号 ssoid（后两项可选，填了可自动续期）。",
         "data": {
-          "token": "Token",
-          "device_id": "设备 ID（mobile-unique-id，可选）"
+          "token": "Token（ACCESS_ 或 TOKEN_ 开头）",
+          "refresh_token": "Refresh Token（REFRESH_ 开头，可选）",
+          "ssoid": "账号 SSOID（可选）",
+          "device_id": "设备 ID（deviceId / mobile-unique-id，可选）"
         }
       },
       "reauth_confirm": {
         "title": "OPPO 健康 Token 已失效",
-        "description": "请粘贴新的 OPPO 健康 App 登录态 token。",
+        "description": "请粘贴新的 OPPO 健康 App 登录态 token（以及 refresh token / ssoid 以便自动续期）。",
         "data": {
-          "token": "Token",
+          "token": "Token（ACCESS_ 或 TOKEN_ 开头）",
+          "refresh_token": "Refresh Token（REFRESH_ 开头，可选）",
+          "ssoid": "账号 SSOID（可选）",
           "device_id": "设备 ID（可选）"
         }
       }
@@ -32,10 +36,20 @@
     "step": {
       "init": {
         "title": "OPPO 健康 选项",
+        "description": "修改轮询间隔；如需更换登录凭证，填下面任一项（留空沿用旧值）。",
         "data": {
-          "scan_interval": "轮询间隔（秒）"
+          "scan_interval": "轮询间隔（秒）",
+          "token": "新 Token（留空不改）",
+          "refresh_token": "新 Refresh Token（留空不改）",
+          "ssoid": "新 SSOID（留空不改）",
+          "device_id": "设备 ID"
         }
       }
+    },
+    "error": {
+      "invalid_auth": "Token 无效或已过期",
+      "cannot_connect": "无法连接到 OPPO 健康云端",
+      "unknown": "未知错误"
     }
   }
 }
