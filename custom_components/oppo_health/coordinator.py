@@ -55,8 +55,8 @@ _SPORT_RECORD_DATA_PATH = "v5/c2s/sport/data/queryFileSportRecordData"
 
 # 睡眠得分只在「睡眠统计」里有，且不是每晚都有；回看 30 天找最近一次非 0 得分
 SLEEP_SCORE_LOOKBACK_DAYS = 30
-# 运动记录比较稀疏，回看 30 天
-SPORT_LOOKBACK_DAYS = 30
+# 运动记录比较稀疏（可能几个月才练一次），回看 1 年
+SPORT_LOOKBACK_DAYS = 365
 SPORT_RECENT_MAX = 5
 
 
@@ -310,7 +310,7 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return None
 
         records: list[dict[str, Any]] = []
-        for version in versions[-30:]:
+        for version in versions[-8:]:
             resp = await self.client.post(
                 _SPORT_RECORD_DATA_PATH,
                 {"modifiedTime": version, "encryptKeyEnc": ""},
