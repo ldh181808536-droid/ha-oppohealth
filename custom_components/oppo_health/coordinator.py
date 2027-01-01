@@ -60,6 +60,8 @@ _SLEEP_STAT_PATHS = (
 )
 _SPORT_RECORD_VERSION_PATH = "v3/c2s/sport/data/querySportRecordVersion"
 _SPORT_RECORD_DATA_PATH = "v5/c2s/sport/data/queryFileSportRecordData"
+# 用户运动目标（goalType=0 为步数目标，App 修改目标后立即生效）
+_GOAL_PATH = "v2/c2s/sport/goal/queryUserGoal"
 
 # 睡眠得分只在「睡眠统计」里有，且不是每晚都有；回看 30 天找最近一次非 0 得分
 SLEEP_SCORE_LOOKBACK_DAYS = 30
@@ -268,48 +270,92 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _pull_by_version_range(
         client: OppoHealthClient, path: str, versions: list[int]
     ) -> list[dict[str, Any]]:
-        body = await client.post(
-            path,
-            {
-                "startModifiedTimestamp": versions[0],
-                "endModifiedTimestamp": versions[-1],
-            },
-        )
-        if isinstance(body, dict) and body.get("hasMore"):
-            _LOGGER.debug("%s 返回 hasMore=1，只取了首页数据", path)
-        return (body or {}).get("dataList") or []
+        base = {
+            "startModifiedTimestamp": versions[0],
+            "endModifiedTimestamp": versions[-1],
+        }
+        body = await client.post(path, base)
+        data = body if isinstance(body, dict) else {}
+        rows: list[dict[str, Any]] = list(data.get("dataList") or [])
+        # hasMore=1 时用 page 参数继续翻页（实测 v1/c2s/sport/steps/pullStatVersionPageData 支持）
+        page = 1
+        while data.get("hasMore") and page < 50:
+            page += 1
+            body = await client.post(path, {**base, "page": page})
+            data = body if isinstance(body, dict) else {}
+            batch = data.get("dataList") or []
+            rows.extend(batch)
+            if not batch:
+                break
+        if data.get("hasMore"):
+            _LOGGER.warning("%s 分页超过上限，数据可能不完整", path)
+        return rows
 
     # ------------------------------------------------------------------ 步数
+    async def _fetch_goal(self) -> int | None:
+        """从目标接口取步数目标（goalType=0），App 修改目标后立即生效。"""
+        try:
+            body = await self.client.post(_GOAL_PATH, {})
+        except OppoHealthError as err:
+            _LOGGER.debug("读取步数目标失败: %s", err)
+            return None
+        for item in body or []:
+            if item.get("goalType") == 0 and item.get("goalStr"):
+                try:
+                    return int(item["goalStr"])
+                except (TypeError, ValueError):
+                    return None
+        return None
+
     async def _fetch_steps(self, since: int) -> dict[str, Any] | None:
         versions = await self._versions_since(self.client, _STEPS_PATHS[0], since)
         if not versions:
             return None
         rows = await self._pull_by_version_range(self.client, _STEPS_PATHS[1], versions)
 
-        totals: dict[int, dict[str, float]] = {}
-        goals: dict[int, int] = {}
+        # 每天两组口径：
+        # - merged：负数 sportMode（display=0）是云端去重后的日合计行，与 App 显示一致
+        # - summed：display=1 各来源行直接累加（合并行尚未生成时的回退口径）
+        merged: dict[int, dict[str, float]] = {}
+        summed: dict[int, dict[str, float]] = {}
+        row_goal: dict[int, int] = {}
         for row in rows:
-            if row.get("display") not in (1, True):
-                continue
             day = row.get("date")
             if not day:
                 continue
-            bucket = totals.setdefault(
-                day, {"steps": 0, "distance_m": 0.0, "calories_kcal": 0.0, "active_ms": 0.0}
-            )
-            bucket["steps"] += int(row.get("totalSteps") or 0)
-            bucket["distance_m"] += float(row.get("totalDistance") or 0)
-            # totalCalories 单位 0.001 kcal
-            bucket["calories_kcal"] += float(row.get("totalCalories") or 0) / 1000.0
-            bucket["active_ms"] += float(row.get("totalDuration") or 0)
+            day = int(day)
+            rec = {
+                "steps": int(row.get("totalSteps") or 0),
+                "distance_m": float(row.get("totalDistance") or 0),
+                "calories_kcal": float(row.get("totalCalories") or 0) / 1000.0,
+                "active_ms": float(row.get("totalDuration") or 0),
+            }
             if row.get("currentDayStepsGoal"):
-                goals[day] = int(row["currentDayStepsGoal"])
+                row_goal[day] = int(row["currentDayStepsGoal"])
+            try:
+                sport_mode = int(row.get("sportMode") or 0)
+            except (TypeError, ValueError):
+                sport_mode = 0
+            if sport_mode < 0:
+                # 合并行可能同天多条（-2/-3/-4），取步数最大的一条作为该天合计
+                if day not in merged or rec["steps"] > merged[day]["steps"]:
+                    merged[day] = rec
+            elif row.get("display") in (1, True):
+                bucket = summed.setdefault(
+                    day, {"steps": 0, "distance_m": 0.0, "calories_kcal": 0.0, "active_ms": 0.0}
+                )
+                for k, v in rec.items():
+                    bucket[k] += v
 
         today = _today_key()
-        if not totals:
+        if not merged and not summed:
             return None
-        bucket = totals.get(today) or {"steps": 0, "distance_m": 0.0, "calories_kcal": 0.0, "active_ms": 0.0}
-        goal = goals.get(today) or (goals[max(goals)] if goals else None)
+        bucket = merged.get(today) or summed.get(today) or {
+            "steps": 0, "distance_m": 0.0, "calories_kcal": 0.0, "active_ms": 0.0
+        }
+        goal = await self._fetch_goal()
+        if goal is None:
+            goal = row_goal.get(today) or (row_goal[max(row_goal)] if row_goal else None)
         return {
             "date": today,
             "steps": int(bucket["steps"]),
