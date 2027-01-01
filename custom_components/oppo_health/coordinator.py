@@ -353,6 +353,18 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         bucket = merged.get(today) or summed.get(today) or {
             "steps": 0, "distance_m": 0.0, "calories_kcal": 0.0, "active_ms": 0.0
         }
+        # 防倒退：云端合并过程中会临时摘掉部分来源行，导致当天合计瞬时变小。
+        # App 端当天步数只增不减，这里与 App 对齐：同一天内不回退到更小的值。
+        prev = (self.data or {}).get("steps") or {}
+        if prev.get("date") == today:
+            prev_steps = int(prev.get("steps") or 0)
+            if prev_steps and bucket["steps"] < prev_steps:
+                bucket = {
+                    "steps": prev_steps,
+                    "distance_m": float(prev.get("distance_km") or 0) * 1000.0,
+                    "calories_kcal": float(prev.get("calories_kcal") or 0),
+                    "active_ms": float(prev.get("active_minutes") or 0) * 60000.0,
+                }
         goal = await self._fetch_goal()
         if goal is None:
             goal = row_goal.get(today) or (row_goal[max(row_goal)] if row_goal else None)
