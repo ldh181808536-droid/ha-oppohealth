@@ -46,6 +46,11 @@ SENSOR_SPECS: tuple[dict[str, Any], ...] = (
           icon="mdi:fire"),
     _spec("steps", "active_minutes", "今日活动时长", unit="min", device_class=TD.DURATION,
           state_class=SC.TOTAL_INCREASING, icon="mdi:timer-sand"),
+    _spec("steps", "workout_minutes", "今日锻炼时长", unit="min", device_class=TD.DURATION,
+          state_class=SC.TOTAL_INCREASING, icon="mdi:timer"),
+    _spec("steps", "move_times", "今日活动次数", state_class=SC.TOTAL_INCREASING,
+          icon="mdi:foot-print"),
+    _spec("steps", "calories_goal", "今日活动消耗目标", unit="kcal", icon="mdi:fire"),
     _spec("steps", "goal", "今日步数目标", unit="步", icon="mdi:target"),
     # ---- 睡眠（最近一晚）
     _spec("sleep", "total_min", "昨晚睡眠时长", unit="min", device_class=TD.DURATION,

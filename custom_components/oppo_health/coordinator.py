@@ -318,7 +318,12 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # - summed：display=1 各来源行直接累加（合并行尚未生成时的回退口径）
         merged: dict[int, dict[str, float]] = {}
         summed: dict[int, dict[str, float]] = {}
+        merged_wm: dict[int, int] = {}   # totalWorkoutMinutes：锻炼分钟（-4 行为 0，-2 行才有值）
+        merged_mt: dict[int, int] = {}   # totalMoveAboutTimes：活动次数
+        summed_wm: dict[int, int] = {}
+        summed_mt: dict[int, int] = {}
         row_goal: dict[int, int] = {}
+        row_cal_goal: dict[int, int] = {}
         for row in rows:
             day = row.get("date")
             if not day:
@@ -332,20 +337,29 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             }
             if row.get("currentDayStepsGoal"):
                 row_goal[day] = int(row["currentDayStepsGoal"])
+            if row.get("currentDayCaloriesGoal"):
+                row_cal_goal[day] = int(row["currentDayCaloriesGoal"])
+            wm = int(row.get("totalWorkoutMinutes") or 0)
+            mt = int(row.get("totalMoveAboutTimes") or 0)
             try:
                 sport_mode = int(row.get("sportMode") or 0)
             except (TypeError, ValueError):
                 sport_mode = 0
             if sport_mode < 0:
-                # 合并行可能同天多条（-2/-3/-4），取步数最大的一条作为该天合计
+                # 合并行可能同天多条（-2/-3/-4），取步数最大的一条作为该天合计；
+                # 锻炼分钟/活动次数在 -4 行里恒为 0，单独取各合并行的最大值
                 if day not in merged or rec["steps"] > merged[day]["steps"]:
                     merged[day] = rec
+                merged_wm[day] = max(merged_wm.get(day, 0), wm)
+                merged_mt[day] = max(merged_mt.get(day, 0), mt)
             elif row.get("display") in (1, True):
                 bucket = summed.setdefault(
                     day, {"steps": 0, "distance_m": 0.0, "calories_kcal": 0.0, "active_ms": 0.0}
                 )
                 for k, v in rec.items():
                     bucket[k] += v
+                summed_wm[day] = summed_wm.get(day, 0) + wm
+                summed_mt[day] = summed_mt.get(day, 0) + mt
 
         today = _today_key()
         if not merged and not summed:
@@ -353,6 +367,9 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         bucket = merged.get(today) or summed.get(today) or {
             "steps": 0, "distance_m": 0.0, "calories_kcal": 0.0, "active_ms": 0.0
         }
+        workout_minutes = (merged_wm.get(today) if today in merged else summed_wm.get(today)) or 0
+        move_times = (merged_mt.get(today) if today in merged else summed_mt.get(today)) or 0
+        calories_goal = (row_cal_goal.get(today) or 0) / 1000.0 or None
         # 防倒退：云端合并过程中会临时摘掉部分来源行，导致当天合计瞬时变小。
         # App 端当天步数只增不减，这里与 App 对齐：同一天内不回退到更小的值。
         prev = (self.data or {}).get("steps") or {}
@@ -365,6 +382,8 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "calories_kcal": float(prev.get("calories_kcal") or 0),
                     "active_ms": float(prev.get("active_minutes") or 0) * 60000.0,
                 }
+                workout_minutes = max(workout_minutes, int(prev.get("workout_minutes") or 0))
+                move_times = max(move_times, int(prev.get("move_times") or 0))
         goal = await self._fetch_goal()
         if goal is None:
             goal = row_goal.get(today) or (row_goal[max(row_goal)] if row_goal else None)
@@ -374,6 +393,9 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "distance_km": round(bucket["distance_m"] / 1000.0, 2),
             "calories_kcal": round(bucket["calories_kcal"], 1),
             "active_minutes": round(bucket["active_ms"] / 60000.0, 1),
+            "workout_minutes": workout_minutes,
+            "move_times": move_times,
+            "calories_goal": calories_goal,
             "goal": goal,
         }
 
