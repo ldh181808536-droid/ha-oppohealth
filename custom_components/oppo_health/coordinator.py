@@ -418,6 +418,18 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         goal = await self._fetch_goal()
         if goal is None:
             goal = row_goal.get(today) or (row_goal[max(row_goal)] if row_goal else None)
+        # 准确性诊断：同时保留"云端合并行"与"各来源累加"两种口径，
+        # 便于直接和 App 首页数字对照，判断哪种口径与实际一致。
+        today_rows = [
+            {
+                "sportMode": int(row.get("sportMode") or 0),
+                "display": row.get("display"),
+                "steps": int(row.get("totalSteps") or 0),
+                "duration_ms": int(row.get("totalDuration") or 0),
+            }
+            for row in rows
+            if int(row.get("date") or 0) == today
+        ]
         return {
             "date": today,
             "steps": int(bucket["steps"]),
@@ -428,6 +440,10 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "move_times": move_times,
             "calories_goal": calories_goal,
             "goal": goal,
+            "steps_source": "merged" if today in merged else "summed",
+            "steps_merged": int((merged.get(today) or {}).get("steps") or 0),
+            "steps_summed": int((summed.get(today) or {}).get("steps") or 0),
+            "steps_rows": today_rows,
         }
 
     # ------------------------------------------------------------------ 睡眠

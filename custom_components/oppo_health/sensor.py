@@ -181,6 +181,12 @@ class OppoHealthSensor(CoordinatorEntity[OppoHealthDataUpdateCoordinator], Senso
             attrs["测量时间"] = _ms_to_datetime(section["time"])
         if self._spec["section"] == "steps":
             attrs["步数目标"] = section.get("goal")
+            if self._spec["field"] == "steps":
+                # 与 App 对照用的口径信息
+                attrs["取数口径"] = section.get("steps_source")
+                attrs["云端合并行步数"] = section.get("steps_merged")
+                attrs["各来源累加步数"] = section.get("steps_summed")
+                attrs["今日来源行"] = section.get("steps_rows")
         if (
             self._spec["section"] == "sleep"
             and self._spec["field"] == "score"
