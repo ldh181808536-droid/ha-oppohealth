@@ -1,6 +1,6 @@
-{
+﻿{
   "domain": "oppo_health",
-  "name": "OPPO 健康",
+  "name": "OPPO 鍋ュ悍",
   "codeowners": [
     "@ldh181808536-droid"
   ],
@@ -10,5 +10,5 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/ldh181808536-droid/ha-oppohealth/issues",
   "requirements": [],
-  "version": "1.6.1"
+  "version": "1.6.2"
 }
