@@ -41,17 +41,31 @@ _STEPS_PATHS = (
 )
 _SLEEP_VERSION_PATH = "v3/c2s/health/sleep/querySleepDayStatVersion"
 _SLEEP_DATA_PATH = "v5/c2s/health/sleep/querySleepDayStatData"
+# 心率：日统计用 StatVersionList + pullStatVersionPageData（6.13.4 APK 实际调用）
+# 实时/最近一次采样用 DetailVersionList + queryHeartRateDetailData（按版本号取明细）
 _HEART_RATE_PATHS = (
-    "v3/c2s/health/heartRate/queryHeartRateDetailVersionList",
+    "v3/c2s/health/heartRate/queryHeartRateStatVersionList",
     "v5/c2s/health/heartRate/pullStatVersionPageData",
 )
+_HEART_RATE_DETAIL_PATHS = (
+    "v3/c2s/health/heartRate/queryHeartRateDetailVersionList",
+    "v5/c2s/health/heartRate/queryHeartRateDetailData",
+)
 _BLOOD_OXYGEN_PATHS = (
-    "v3/c2s/health/bloodOxygen/queryBloodOxygenDetailVersionList",
+    "v3/c2s/health/bloodOxygen/queryBloodOxygenStatVersionList",
     "v5/c2s/health/bloodOxygen/pullStatVersionPageData",
 )
+_BLOOD_OXYGEN_DETAIL_PATHS = (
+    "v3/c2s/health/bloodOxygen/queryBloodOxygenDetailVersionList",
+    "v5/c2s/health/bloodOxygen/queryBloodOxygenDetailData",
+)
 _STRESS_PATHS = (
-    "v2/c2s/health/stress/queryStressDetailVersion",
+    "v2/c2s/health/stress/queryStressStatVersion",
     "v5/c2s/health/stress/pullStatVersionPageData",
+)
+_STRESS_DETAIL_PATHS = (
+    "v2/c2s/health/stress/queryStressDetailVersion",
+    "v5/c2s/health/stress/queryStressDetailData",
 )
 _WEIGHT_PATH = "v1/c2s/health/weight/queryUserWeight"
 _SLEEP_STAT_PATHS = (
@@ -222,8 +236,14 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             ("steps", lambda: self._fetch_steps(since)),
             ("sleep", lambda: self._fetch_sleep(since)),
             ("heart_rate", lambda: self._fetch_heart_rate(since)),
+            ("heart_rate_live", lambda: self._fetch_live_sample(
+                since, _HEART_RATE_DETAIL_PATHS, "heartRateValue", "bpm")),
             ("blood_oxygen", lambda: self._fetch_blood_oxygen(since)),
+            ("blood_oxygen_live", lambda: self._fetch_live_sample(
+                since, _BLOOD_OXYGEN_DETAIL_PATHS, "bloodOxygenSaturationValue", "spo2")),
             ("stress", lambda: self._fetch_stress(since)),
+            ("stress_live", lambda: self._fetch_live_sample(
+                since, _STRESS_DETAIL_PATHS, "stressValue", "stress")),
             ("weight", self._fetch_weight),
             ("sport", self._fetch_sport),
         )
@@ -270,9 +290,11 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _pull_by_version_range(
         client: OppoHealthClient, path: str, versions: list[int]
     ) -> list[dict[str, Any]]:
+        # 实测云端 startModifiedTimestamp 为闭区间、endModifiedTimestamp 为开区间：
+        # 直接传 versions[-1] 会漏掉最新版本对应的行（当天最新统计/合并行），必须 +1ms。
         base = {
             "startModifiedTimestamp": versions[0],
-            "endModifiedTimestamp": versions[-1],
+            "endModifiedTimestamp": versions[-1] + 1,
         }
         body = await client.post(path, base)
         data = body if isinstance(body, dict) else {}
@@ -449,7 +471,56 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 }
         return best
 
-    # ------------------------------------------------------------------ 心率
+    # ------------------------------------------------------------------ 心率 / 血氧 / 压力
+    @staticmethod
+    def _latest_stat_row(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        """取不晚于今天的最大 date 行，避免异常日期行把当天数据顶掉。"""
+        today = _today_key()
+        valid = [
+            r for r in rows
+            if r.get("date") is not None and int(r["date"]) <= today
+        ]
+        return max(valid or rows, key=lambda r: r.get("date") or 0)
+
+    async def _fetch_live_sample(
+        self,
+        since: int,
+        paths: tuple[str, str],
+        value_key: str,
+        field: str,
+    ) -> dict[str, Any] | None:
+        """明细同步：VersionList 取版本 -> query*DetailData 按版本取明细，取最新采样。
+
+        对应 6.13.4 APK 的 SyncHeartRateStateData / SyncStressData / SyncSpo2Data；
+        App 首页心率、压力、血氧数字来自这份本地明细的最新一条，而不是日统计。
+        """
+        versions = await self._versions_since(self.client, paths[0], since)
+        if not versions:
+            return None
+        best: dict[str, Any] | None = None
+        for version in versions[-2:]:
+            body = await self.client.post(paths[1], {"modifiedTimestamp": version})
+            for rec in body or []:
+                if not isinstance(rec, dict):
+                    continue
+                if rec.get("display") in (0, False) or rec.get(value_key) is None:
+                    continue
+                ts = int(rec.get("dataCreatedTimestamp") or 0)
+                if best is None or ts > int(best.get("dataCreatedTimestamp") or 0):
+                    best = rec
+        if best is None:
+            return None
+        ts = int(best.get("dataCreatedTimestamp") or 0)
+        date_key = None
+        if ts:
+            lt = time.localtime(ts / 1000)
+            date_key = lt.tm_year * 10000 + lt.tm_mon * 100 + lt.tm_mday
+        return {
+            field: best.get(value_key),
+            "time": ts or None,
+            "date": date_key,
+        }
+
     async def _fetch_heart_rate(self, since: int) -> dict[str, Any] | None:
         versions = await self._versions_since(self.client, _HEART_RATE_PATHS[0], since)
         if not versions:
@@ -457,7 +528,7 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         rows = await self._pull_by_version_range(self.client, _HEART_RATE_PATHS[1], versions)
         if not rows:
             return None
-        rec = max(rows, key=lambda r: r.get("date") or 0)
+        rec = self._latest_stat_row(rows)
         return {
             "date": rec.get("date"),
             "avg": rec.get("averageHeartRate"),
@@ -466,7 +537,6 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "rest": rec.get("restHeartRate"),
         }
 
-    # ------------------------------------------------------------------ 血氧
     async def _fetch_blood_oxygen(self, since: int) -> dict[str, Any] | None:
         versions = await self._versions_since(self.client, _BLOOD_OXYGEN_PATHS[0], since)
         if not versions:
@@ -476,7 +546,7 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         if not rows:
             return None
-        rec = max(rows, key=lambda r: r.get("date") or 0)
+        rec = self._latest_stat_row(rows)
         return {
             "date": rec.get("date"),
             "avg": rec.get("averageBloodOxygenSaturation"),
@@ -484,7 +554,6 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "max": rec.get("maxBloodOxygenSaturation"),
         }
 
-    # ------------------------------------------------------------------ 压力
     async def _fetch_stress(self, since: int) -> dict[str, Any] | None:
         versions = await self._versions_since(self.client, _STRESS_PATHS[0], since)
         if not versions:
@@ -492,7 +561,7 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         rows = await self._pull_by_version_range(self.client, _STRESS_PATHS[1], versions)
         if not rows:
             return None
-        rec = max(rows, key=lambda r: r.get("date") or 0)
+        rec = self._latest_stat_row(rows)
         return {
             "date": rec.get("date"),
             "avg": rec.get("averageStress"),

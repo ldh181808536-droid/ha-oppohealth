@@ -77,6 +77,9 @@ SENSOR_SPECS: tuple[dict[str, Any], ...] = (
           icon="mdi:heart-pulse"),
     _spec("heart_rate", "min", "最低心率", unit="bpm", state_class=SC.MEASUREMENT,
           icon="mdi:heart-pulse"),
+    # App 首页心率来自明细表最新一条采样，而不是日统计均值
+    _spec("heart_rate_live", "bpm", "最新心率", unit="bpm", state_class=SC.MEASUREMENT,
+          icon="mdi:heart-pulse"),
     # ---- 血氧（最近一天）
     _spec("blood_oxygen", "avg", "平均血氧", unit="%", state_class=SC.MEASUREMENT,
           icon="mdi:water-percent"),
@@ -84,9 +87,13 @@ SENSOR_SPECS: tuple[dict[str, Any], ...] = (
           icon="mdi:water-percent"),
     _spec("blood_oxygen", "max", "最高血氧", unit="%", state_class=SC.MEASUREMENT,
           icon="mdi:water-percent"),
+    _spec("blood_oxygen_live", "spo2", "最新血氧", unit="%", state_class=SC.MEASUREMENT,
+          icon="mdi:water-percent"),
     # ---- 压力（最近一天）
     _spec("stress", "avg", "压力指数", state_class=SC.MEASUREMENT, icon="mdi:emoticon-outline"),
     _spec("stress", "max", "最高压力", state_class=SC.MEASUREMENT, icon="mdi:emoticon-outline"),
+    _spec("stress_live", "stress", "最新压力", state_class=SC.MEASUREMENT,
+          icon="mdi:emoticon-outline"),
     # ---- 体重
     _spec("weight", "kg", "体重", unit="kg", device_class=TD.WEIGHT, state_class=SC.MEASUREMENT,
           icon="mdi:scale-bathroom"),
