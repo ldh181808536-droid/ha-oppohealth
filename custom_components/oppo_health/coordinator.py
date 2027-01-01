@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 import time
 from datetime import timedelta
 from typing import Any
@@ -21,6 +22,7 @@ from .const import (
     CONF_REFRESH_TOKEN_EXP,
     CONF_SCAN_INTERVAL,
     CONF_SSOID,
+    MIN_SCAN_INTERVAL,
     CONF_TOKEN,
     CONF_TOKEN_EXP,
     DEFAULT_SCAN_INTERVAL,
@@ -94,12 +96,13 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """轮询 OPPO 健康云端数据。"""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
-        scan_interval = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+        scan_interval = int(entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL))
+        self._base_scan_interval = max(scan_interval, MIN_SCAN_INTERVAL)
         super().__init__(
             hass,
             _LOGGER,
             name=DOMAIN,
-            update_interval=timedelta(seconds=scan_interval),
+            update_interval=self._random_interval(),
             config_entry=entry,
         )
         self._hass = hass
@@ -192,8 +195,14 @@ class OppoHealthDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         return True
 
+    def _random_interval(self) -> timedelta:
+        """在基准间隔的 70%~140% 之间随机取值，避免每天固定时间轮询。"""
+        base = self._base_scan_interval
+        return timedelta(seconds=max(60, random.randint(int(base * 0.7), int(base * 1.4))))
+
     # ------------------------------------------------------------------ 更新
     async def _async_update_data(self) -> dict[str, Any]:
+        self.update_interval = self._random_interval()
         since = int(time.time() * 1000) - LOOKBACK_DAYS * 86400_000
         data: dict[str, Any] = {}
         previous = self.data or {}
